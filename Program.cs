@@ -2666,10 +2666,10 @@ namespace EAPackageBrowser
 
         private void PopulateList(uint? filterType, string nameSearch)
         {
-            _list.BeginUpdate();
             try
             {
-                _filteredEntries = new List<DbpfEntry>();
+                // 1) Собираем отфильтрованный список
+                List<DbpfEntry> filtered = new List<DbpfEntry>();
                 if (_decoder != null)
                 {
                     for (int i = 0; i < _decoder.Entries.Count; i++)
@@ -2683,48 +2683,101 @@ namespace EAPackageBrowser
                             if (dn.IndexOf(nameSearch, StringComparison.OrdinalIgnoreCase) < 0)
                                 continue;
                         }
-                        _filteredEntries.Add(entry);
+                        filtered.Add(entry);
                     }
                 }
+                _filteredEntries = filtered;
 
-                // Use virtual mode for large sets
-                _virtualMode = _filteredEntries.Count > DbpfConst.VIRTUAL_LIST_THRESHOLD;
-                _list.VirtualMode = _virtualMode;
+                // 2) Определяем нужен ли virtual mode
+                bool wantVirtual = filtered.Count > DbpfConst.VIRTUAL_LIST_THRESHOLD;
 
-                if (_virtualMode)
-                {
-                    _list.VirtualListSize = _filteredEntries.Count;
-                }
-                else
+                // 3) БЕЗОПАСНОЕ переключение режима:
+                //    Сначала ВСЕГДА очищаем элементы, потом меняем VirtualMode
+                _list.BeginUpdate();
+                try
                 {
                     _list.Items.Clear();
-                    for (int i = 0; i < _filteredEntries.Count; i++)
-                    {
-                        DbpfEntry entry = _filteredEntries[i];
-                        string icon;
-                        if (!string.IsNullOrEmpty(entry.ResolvedName))
-                            icon = "named";
-                        else if (entry.IsCompressed)
-                            icon = "compressed";
-                        else
-                            icon = "resource";
 
-                        ListViewItem lvi = new ListViewItem(entry.Index.ToString(), icon);
-                        lvi.SubItems.Add(entry.GetDisplayName());
-                        lvi.SubItems.Add(entry.GetGroupString());
-                        lvi.SubItems.Add(entry.GetInstanceString());
-                        lvi.SubItems.Add(string.Format("0x{0:X8}", entry.Offset));
-                        lvi.SubItems.Add(Tui.FormatSize(entry.PackedSize));
-                        lvi.SubItems.Add(Tui.FormatSize(entry.MemSize));
-                        lvi.SubItems.Add(entry.IsCompressed ? "Yes" : "No");
-                        lvi.Tag = entry;
-                        _list.Items.Add(lvi);
+                    if (wantVirtual && !_virtualMode)
+                    {
+                        // Переход в virtual mode
+                        try
+                        {
+                            _list.VirtualMode = true;
+                            _virtualMode = true;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // Fallback: если не удалось — работаем в обычном режиме
+                            Log.Warn("VirtualMode switch failed, falling back to normal mode.");
+                            _virtualMode = false;
+                            wantVirtual = false;
+                        }
+                    }
+                    else if (!wantVirtual && _virtualMode)
+                    {
+                        // Переход из virtual mode в обычный
+                        try
+                        {
+                            _list.VirtualMode = false;
+                            _virtualMode = false;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            Log.Warn("VirtualMode disable failed, forcing clear.");
+                            _list.Items.Clear();
+                            _list.VirtualMode = false;
+                            _virtualMode = false;
+                        }
+                    }
+
+                    // 4) Заполняем
+                    if (_virtualMode)
+                    {
+                        _list.VirtualListSize = _filteredEntries.Count;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < _filteredEntries.Count; i++)
+                        {
+                            DbpfEntry entry = _filteredEntries[i];
+                            string icon;
+                            if (!string.IsNullOrEmpty(entry.ResolvedName))
+                                icon = "named";
+                            else if (entry.IsCompressed)
+                                icon = "compressed";
+                            else
+                                icon = "resource";
+
+                            ListViewItem lvi = new ListViewItem(entry.Index.ToString(), icon);
+                            lvi.SubItems.Add(entry.GetDisplayName());
+                            lvi.SubItems.Add(entry.GetGroupString());
+                            lvi.SubItems.Add(entry.GetInstanceString());
+                            lvi.SubItems.Add(string.Format("0x{0:X8}", entry.Offset));
+                            lvi.SubItems.Add(Tui.FormatSize(entry.PackedSize));
+                            lvi.SubItems.Add(Tui.FormatSize(entry.MemSize));
+                            lvi.SubItems.Add(entry.IsCompressed ? "Yes" : "No");
+                            lvi.Tag = entry;
+                            _list.Items.Add(lvi);
+                        }
                     }
                 }
+                finally
+                {
+                    _list.EndUpdate();
+                }
             }
-            finally
+            catch (Exception ex)
             {
-                _list.EndUpdate();
+                Log.Error("PopulateList error: " + ex.Message);
+                // Последний fallback: просто очистить и показать что смогли
+                try
+                {
+                    _list.Items.Clear();
+                    _list.VirtualMode = false;
+                    _virtualMode = false;
+                }
+                catch { }
             }
         }
 
